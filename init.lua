@@ -607,9 +607,42 @@ do
   -- plenary is still needed by harpoon (it used to come in via telescope).
   vim.pack.add { gh 'nvim-lua/plenary.nvim', gh 'folke/snacks.nvim' }
 
+  -- Snacks finder berjalan di fast event context, jadi item transform tidak
+  -- boleh memanggil API buffer. Cache buffer yang belum disimpan lewat
+  -- autocmd (konteks normal); transform cukup membaca tabel.
+  local unsaved = {}
+  local function refresh_unsaved()
+    unsaved = {}
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_loaded(buf) and vim.api.nvim_get_option_value('modified', { buf = buf }) then
+        unsaved[vim.api.nvim_buf_get_name(buf)] = true
+      end
+    end
+  end
+  refresh_unsaved()
+  vim.api.nvim_create_autocmd({ 'BufModifiedSet', 'BufWritePost', 'BufDelete', 'BufUnload' }, {
+    group = vim.api.nvim_create_augroup('snacks-explorer-unsaved', { clear = true }),
+    callback = refresh_unsaved,
+  })
+
   require('snacks').setup {
     -- Only the modules we asked for; everything else stays as it was.
-    picker = {},
+    picker = {
+      sources = {
+        explorer = {
+          -- Refresh cache saat picker tampil (konteks normal, API boleh).
+          on_show = refresh_unsaved,
+          -- Snacks explorer hanya menampilkan status git (isi disk); buffer
+          -- yang belum disimpan ditandai ●.
+          transform = function(item)
+            if not item.dir and unsaved[item.file] then
+              item.comment = (item.comment or '') .. ' ●'
+            end
+            return item
+          end,
+        },
+      },
+    },
     explorer = {},
     notifier = {},
     -- Enables LazyVim's ]] / [[ / <a-n> / <a-p> reference jumps.
@@ -701,6 +734,40 @@ do
       map('<leader>sS', function() Snacks.picker.lsp_workspace_symbols() end, 'LSP Workspace Symbols')
     end,
   })
+end
+
+-- ============================================================
+-- SECTION 5b: CMDLINE / MESSAGES (noice.nvim, as in LazyVim)
+-- ============================================================
+do
+  -- Noice menggantikan UI cmdline, message, dan popupmenu. Preset
+  -- `command_palette` yang bikin cmdline + completion muncul di tengah
+  -- seperti LazyVim. Setup harus setelah snacks: noice mengambil alih
+  -- `vim.notify`, lalu notifikasinya dirender nvim-notify.
+  vim.pack.add {
+    gh 'folke/noice.nvim',
+    gh 'MunifTanjim/nui.nvim',
+    gh 'rcarriga/nvim-notify',
+  }
+  require('noice').setup {
+    presets = {
+      bottom_search = true, -- `/` dan `?` tetap di baris bawah
+      command_palette = true,
+      long_message_to_split = true,
+    },
+    lsp = {
+      -- LazyVim: hover dan signature help dirender noice (border + markdown).
+      override = {
+        ['vim.lsp.util.convert_input_to_markdown_lines'] = true,
+        ['vim.lsp.util.stylize_markdown'] = true,
+      },
+    },
+    views = {
+      -- Default noice: { 'snacks', 'notify' }. snacks.notifier aktif di config
+      -- ini, jadi tanpa override ini nvim-notify tidak pernah dipakai.
+      notify = { backend = { 'notify' } },
+    },
+  }
 end
 
 -- ============================================================
@@ -1070,6 +1137,18 @@ do
       -- By default, you may press `<c-space>` to show the documentation.
       -- Optionally, set `auto_show = true` to show the documentation after a delay.
       documentation = { auto_show = false, auto_show_delay_ms = 500 },
+    },
+
+    -- LazyVim: menu command-line muncul otomatis saat mengetik `:` (tidak
+    -- untuk `/`/`?`), tanpa preselect item pertama. Default blink hanya
+    -- auto-show di cmdwin, jadi tanpa ini harus <Tab> dulu.
+    cmdline = {
+      completion = {
+        list = { selection = { preselect = false } },
+        menu = {
+          auto_show = function() return vim.fn.getcmdtype() == ':' end,
+        },
+      },
     },
 
     sources = {
