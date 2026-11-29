@@ -906,8 +906,13 @@ do
     docker_compose_language_service = {},
     postgres_lsp = {
       -- Default upstream: hanya aktif kalau ada postgres-language-server.jsonc.
-      -- Di sini .sql dianggap Postgres, jadi syntax check + format jalan di project mana pun.
-      root_markers = { '.git', 'postgres-language-server.jsonc' },
+      -- Di sini `.sql` dianggap Postgres, jadi syntax check + format jalan di
+      -- project mana pun. File mirror MySQL (mis. *_mysql.sql) dikecualikan
+      -- supaya tidak muncul syntax error palsu dari dialect yang salah.
+      root_dir = function(bufnr, on_dir)
+        if vim.api.nvim_buf_get_name(bufnr):lower():match 'mysql' then return end
+        on_dir(vim.fs.root(bufnr, { '.git', 'postgres-language-server.jsonc' }))
+      end,
       workspace_required = false,
     },
     pyright = {
@@ -1042,11 +1047,22 @@ do
     },
     -- You can also specify external formatters in here.
     formatters = {
-      sql_formatter = { args = { '--language', 'postgresql' } }, -- ganti ke mysql/sqlite bila perlu
+      -- Dialect per file: file MySQL (mis. alter_ocr_debug_mysql.sql) tidak
+      -- bisa di-parse sebagai postgresql; dulu format-nya no-op tanpa pesan.
+      sql_formatter = {
+        args = function(_, ctx)
+          return { '--language', ctx.filename:lower():match('mysql') and 'mysql' or 'postgresql' }
+        end,
+      },
     },
     formatters_by_ft = {
       go = { 'goimports', 'gofumpt' },
-      sql = { 'sql_formatter' },
+      -- sql-formatter menyisipkan spasi di parameter sqlc (`@id` -> `@ id`),
+      -- yang merusak `sqlc generate`. Lewati format untuk project sqlc.
+      sql = function(bufnr)
+        if vim.fs.root(bufnr, { 'sqlc.yaml', 'sqlc.yml', 'sqlc.json' }) then return {} end
+        return { 'sql_formatter' }
+      end,
       -- rust = { 'rustfmt' },
       -- Run sequentially: fix import order (I001) lalu format.
       python = { 'ruff_organize_imports', 'ruff_format' },
@@ -1105,14 +1121,6 @@ do
       --
       -- See `:help blink-cmp-config-keymap` for defining your own keymap
       preset = 'super-tab', -- <Tab> accept; fallback ke indent saat menu tutup
-
-      -- Preset super-tab menaruh `snippet_active() and accept()` lebih dulu,
-      -- jadi saat snippet aktif (placeholder `self` di __init__ dsb.) <Tab>
-      -- menelan completion yang kebetulan terbuka, bukan lompat placeholder.
-      -- Balik urutannya: snippet dulu, baru accept, lalu indent.
-      ['<Tab>'] = { 'snippet_forward', 'select_and_accept', 'fallback' },
-      -- Accept eksplisit, karena <Tab> di dalam snippet sekarang selalu jump.
-      ['<c-y>'] = { 'select_and_accept', 'fallback' },
 
       -- Menu navigation on <c-j>/<c-k>. Both are safe to take over in insert
       -- mode: <c-j> is just another newline (Vim: "i_CTRL-J", <CR> still works)
