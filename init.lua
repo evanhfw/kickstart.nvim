@@ -756,6 +756,9 @@ do
       long_message_to_split = true,
     },
     lsp = {
+      -- Progress LSP sudah dirender fidget.nvim (setup di SECTION 7); default
+      -- noice juga aktif dan membuat tiap progress tampil dua kali.
+      progress = { enabled = false },
       -- LazyVim: hover dan signature help dirender noice (border + markdown).
       override = {
         ['vim.lsp.util.convert_input_to_markdown_lines'] = true,
@@ -942,6 +945,33 @@ do
 
     -- Special Lua Config, as recommended by neovim help docs
     lua_ls = {
+      --- lua_ls selalu membuat dua scope: workspace dan <fallback> (file di luar
+      --- workspace). Neovim membalas `workspace/configuration` tanpa melihat
+      --- `scopeUri`, jadi <fallback> ikut memuat `workspace.library` dan
+      --- memunculkan progress bar "Loading workspace" kedua. Balas vim.NIL
+      --- untuk request tanpa scopeUri (<fallback> memakai default).
+      --- Ref: LuaLS/lua-language-server#1596
+      handlers = {
+        ['workspace/configuration'] = function(err, result, ctx)
+          local client = vim.lsp.get_client_by_id(ctx.client_id)
+          if
+            client
+            and client.workspace_folders
+            and #client.workspace_folders > 0
+            and result
+            and result.items
+            and result.items[1]
+            and not result.items[1].scopeUri
+          then
+            local nil_settings = {}
+            for i = 1, #result.items do
+              nil_settings[i] = vim.NIL
+            end
+            return nil_settings
+          end
+          return vim.lsp.handlers['workspace/configuration'](err, result, ctx)
+        end,
+      },
       on_init = function(client)
         client.server_capabilities.documentFormattingProvider = false -- Disable formatting (formatting is done by stylua)
 
