@@ -647,6 +647,8 @@ do
     notifier = {},
     -- Enables LazyVim's ]] / [[ / <a-n> / <a-p> reference jumps.
     words = {},
+    -- Inline image preview via Kitty graphics protocol (herdr forwards it).
+    image = { enabled = true },
   }
 
   -- LazyVim.pick("files") semantics: root the picker at the project root.
