@@ -99,7 +99,7 @@ do
   vim.g.maplocalleader = ' '
 
   -- Set to true if you have a Nerd Font installed and selected in the terminal
-  vim.g.have_nerd_font = false
+  vim.g.have_nerd_font = true
 
   -- [[ Setting options ]]
   --  See `:help vim.o`
@@ -110,7 +110,7 @@ do
   vim.o.number = true
   -- You can also add relative line numbers, to help with jumping.
   --  Experiment for yourself to see if you like it!
-  -- vim.o.relativenumber = true
+  vim.o.relativenumber = true
 
   -- Enable mouse mode, can be useful for resizing splits for example!
   vim.o.mouse = 'a'
@@ -122,6 +122,9 @@ do
   --  Schedule the setting after `UiEnter` because it can increase startup-time.
   --  Remove this option if you want your OS clipboard to remain independent.
   --  See `:help 'clipboard'`
+  -- Over SSH there is no local wayland/x11 clipboard; use OSC 52 so Ghostty
+  -- (or any OSC52-capable terminal) writes to the real local clipboard.
+  if vim.env.SSH_TTY or vim.env.SSH_CONNECTION then vim.g.clipboard = 'osc52' end
   vim.schedule(function() vim.o.clipboard = 'unnamedplus' end)
 
   -- Enable break indent
@@ -209,7 +212,10 @@ do
     },
   }
 
-  vim.keymap.set('n', '<leader>q', vim.diagnostic.setloclist, { desc = 'Open diagnostic [Q]uickfix list' })
+  -- Fill Neovim's built-in lists from diagnostics. Unlike <leader>sd (snacks
+  -- picker), these work without any plugin and render the real quickfix/loclist.
+  vim.keymap.set('n', '<leader>xq', function() vim.diagnostic.setqflist() end, { desc = 'Diagnostics → quickfix list' })
+  vim.keymap.set('n', '<leader>xl', function() vim.diagnostic.setloclist() end, { desc = 'Diagnostics → location list' })
 
   -- Exit terminal mode in the builtin terminal with a shortcut that is a bit easier
   -- for people to discover. Otherwise, you normally need to press <C-\><C-n>, which
@@ -251,6 +257,16 @@ do
     group = vim.api.nvim_create_augroup('kickstart-highlight-yank', { clear = true }),
     callback = function() vim.hl.on_yank() end,
   })
+
+  -- Neovim core hanya mengenali yaml untuk compose file; LSP compose butuh ft ini.
+  vim.filetype.add {
+    filename = {
+      ['compose.yaml'] = 'yaml.docker-compose',
+      ['compose.yml'] = 'yaml.docker-compose',
+      ['docker-compose.yaml'] = 'yaml.docker-compose',
+      ['docker-compose.yml'] = 'yaml.docker-compose',
+    },
+  }
 end
 
 -- ============================================================
@@ -300,11 +316,6 @@ do
       local kind = ev.data.kind
       if kind ~= 'install' and kind ~= 'update' then return end
 
-      if name == 'telescope-fzf-native.nvim' and vim.fn.executable 'make' == 1 then
-        run_build(name, { 'make' }, ev.data.path)
-        return
-      end
-
       if name == 'LuaSnip' then
         if vim.fn.has 'win32' ~= 1 and vim.fn.executable 'make' == 1 then run_build(name, { 'make', 'install_jsregexp' }, ev.data.path) end
         return
@@ -324,6 +335,41 @@ end
 ---@param repo string
 ---@return string
 local function gh(repo) return 'https://github.com/' .. repo end
+
+-- ============================================================
+-- ROOT DETECTION (LazyVim-style)
+-- LazyVim resolves the project root as: LSP root, then a pattern match
+-- (.git / lua), then cwd. Used to root the picker, explorer and lazygit.
+-- ============================================================
+local function root(opts)
+  opts = opts or {}
+  local buf = opts.buf or vim.api.nvim_get_current_buf()
+  local bufpath = vim.api.nvim_buf_get_name(buf)
+  bufpath = bufpath ~= '' and vim.uv.fs_realpath(bufpath) or nil
+
+  if not opts.git_only then
+    -- 1. LSP workspace root
+    if bufpath then
+      for _, client in ipairs(vim.lsp.get_clients { bufnr = buf }) do
+        for _, folder in ipairs(client.config.workspace_folders or {}) do
+          local ws = vim.uri_to_fname(folder.uri)
+          if bufpath:find(ws, 1, true) == 1 then return ws end
+        end
+        if client.root_dir and bufpath:find(client.root_dir, 1, true) == 1 then return client.root_dir end
+      end
+    end
+    -- 2. Pattern match upward (.git, lua)
+    local pattern = vim.fs.find({ '.git', 'lua' }, { path = bufpath or vim.uv.cwd(), upward = true })[1]
+    if pattern then return vim.fs.dirname(pattern) end
+  else
+    -- lazygit wants a real git root even when LSP has a broader root.
+    local git = vim.fs.find('.git', { path = bufpath or vim.uv.cwd(), upward = true })[1]
+    if git then return vim.fs.dirname(git) end
+  end
+
+  -- 3. cwd
+  return vim.uv.cwd()
+end
 
 -- ============================================================
 -- SECTION 4: UI / CORE UX PLUGINS
@@ -352,55 +398,81 @@ do
   -- Adds git related signs to the gutter, as well as utilities for managing changes
   vim.pack.add { gh 'lewis6991/gitsigns.nvim' }
   local gitsigns = require 'gitsigns'
+  -- Signs and hunk keymaps follow LazyVim: <leader>gh* for hunk actions and
+  -- ]h/[h for hunk navigation. See lua/lazyvim/plugins/editor.lua upstream.
   gitsigns.setup {
     signs = {
-      add = { text = '+' }, ---@diagnostic disable-line: missing-fields
-      change = { text = '~' }, ---@diagnostic disable-line: missing-fields
-      delete = { text = '_' }, ---@diagnostic disable-line: missing-fields
-      topdelete = { text = '‾' }, ---@diagnostic disable-line: missing-fields
-      changedelete = { text = '~' }, ---@diagnostic disable-line: missing-fields
+      add = { text = '▎' },
+      change = { text = '▎' },
+      delete = { text = '' },
+      topdelete = { text = '' },
+      changedelete = { text = '▎' },
+      untracked = { text = '▎' },
     },
-    -- gitsigns.nvim's recommended keymaps:
+    signs_staged = {
+      add = { text = '▎' },
+      change = { text = '▎' },
+      delete = { text = '' },
+      topdelete = { text = '' },
+      changedelete = { text = '▎' },
+    },
     on_attach = function(bufnr)
-      -- Navigation
-      vim.keymap.set('n', ']c', function()
+      local function map(mode, lhs, rhs, desc)
+        vim.keymap.set(mode, lhs, rhs, { buffer = bufnr, desc = desc, silent = true })
+      end
+
+      map('n', ']h', function()
         if vim.wo.diff then
           vim.cmd.normal { ']c', bang = true }
         else
           gitsigns.nav_hunk 'next'
         end
-      end, { desc = 'Jump to next git [c]hange', buf = bufnr })
-
-      vim.keymap.set('n', '[c', function()
+      end, 'Next Hunk')
+      map('n', '[h', function()
         if vim.wo.diff then
           vim.cmd.normal { '[c', bang = true }
         else
           gitsigns.nav_hunk 'prev'
         end
-      end, { desc = 'Jump to previous git [c]hange', buf = bufnr })
-
-      -- Visual mode actions
-      vim.keymap.set('v', '<leader>hs', function() gitsigns.stage_hunk { vim.fn.line '.', vim.fn.line 'v' } end, { desc = 'git [s]tage hunk', buf = bufnr })
-      vim.keymap.set('v', '<leader>hr', function() gitsigns.reset_hunk { vim.fn.line '.', vim.fn.line 'v' } end, { desc = 'git [r]eset hunk', buf = bufnr })
-      -- Normal mode actions
-      vim.keymap.set('n', '<leader>hs', gitsigns.stage_hunk, { desc = 'git [s]tage hunk', buf = bufnr })
-      vim.keymap.set('n', '<leader>hr', gitsigns.reset_hunk, { desc = 'git [r]eset hunk', buf = bufnr })
-      vim.keymap.set('n', '<leader>hS', gitsigns.stage_buffer, { desc = 'git [S]tage buffer', buf = bufnr })
-      vim.keymap.set('n', '<leader>hR', gitsigns.reset_buffer, { desc = 'git [R]eset buffer', buf = bufnr })
-      vim.keymap.set('n', '<leader>hp', gitsigns.preview_hunk, { desc = 'git [p]review hunk', buf = bufnr })
-      vim.keymap.set('n', '<leader>hi', gitsigns.preview_hunk_inline, { desc = 'git preview hunk [i]nline', buf = bufnr })
-      vim.keymap.set('n', '<leader>hb', function() gitsigns.blame_line { full = true } end, { desc = 'git [b]lame line', buf = bufnr })
-      vim.keymap.set('n', '<leader>hd', gitsigns.diffthis, { desc = 'git [d]iff against index', buf = bufnr })
-      vim.keymap.set('n', '<leader>hD', function() gitsigns.diffthis '~' end, { desc = 'git [D]iff against last commit', buf = bufnr })
-      vim.keymap.set('n', '<leader>hQ', function() gitsigns.setqflist 'all' end, { desc = 'git hunk [Q]uickfix list (all files in repo)', buf = bufnr })
-      vim.keymap.set('n', '<leader>hq', gitsigns.setqflist, { desc = 'git hunk [q]uickfix list (all changes in this file)', buf = bufnr })
-      -- Toggles
-      vim.keymap.set('n', '<leader>tb', gitsigns.toggle_current_line_blame, { desc = '[T]oggle git show [b]lame line', buf = bufnr })
-      vim.keymap.set('n', '<leader>tw', gitsigns.toggle_word_diff, { desc = '[T]oggle git intra-line [w]ord diff', buf = bufnr })
-      -- Text object
-      vim.keymap.set({ 'o', 'x' }, 'ih', gitsigns.select_hunk, { desc = 'text object [i]nside [h]unk', buf = bufnr })
+      end, 'Prev Hunk')
+      map('n', ']H', function() gitsigns.nav_hunk 'last' end, 'Last Hunk')
+      map('n', '[H', function() gitsigns.nav_hunk 'first' end, 'First Hunk')
+      map({ 'n', 'x' }, '<leader>ghs', ':Gitsigns stage_hunk<CR>', 'Stage Hunk')
+      map({ 'n', 'x' }, '<leader>ghr', ':Gitsigns reset_hunk<CR>', 'Reset Hunk')
+      map('n', '<leader>ghS', gitsigns.stage_buffer, 'Stage Buffer')
+      map('n', '<leader>ghu', gitsigns.undo_stage_hunk, 'Undo Stage Hunk')
+      map('n', '<leader>ghR', gitsigns.reset_buffer, 'Reset Buffer')
+      map('n', '<leader>ghp', gitsigns.preview_hunk_inline, 'Preview Hunk Inline')
+      map('n', '<leader>ghb', function() gitsigns.blame_line { full = true } end, 'Blame Line')
+      map('n', '<leader>ghB', function() gitsigns.blame() end, 'Blame Buffer')
+      map('n', '<leader>ghd', gitsigns.diffthis, 'Diff This')
+      map('n', '<leader>ghD', function() gitsigns.diffthis '~' end, 'Diff This ~')
+      map({ 'o', 'x' }, 'ih', ':<C-U>Gitsigns select_hunk<CR>', 'GitSigns Select Hunk')
     end,
   }
+
+  -- Lazygit, mirroring LazyVim's <leader>gg / <leader>gG (root dir / cwd).
+  if vim.fn.executable 'lazygit' == 1 then
+    vim.keymap.set('n', '<leader>gg', function() Snacks.lazygit { cwd = root { git_only = true } } end, { desc = 'Lazygit (root dir)' })
+    vim.keymap.set('n', '<leader>gG', function() Snacks.lazygit { cwd = vim.uv.cwd() } end, { desc = 'Lazygit (cwd)' })
+  end
+
+  -- Rest of LazyVim's <leader>g group (git.lua / config/keymaps.lua upstream).
+  -- All of these shell out to `git`; only <leader>gi/gI/gp/gP need the `gh` CLI.
+  for _, k in ipairs {
+    { '<leader>gL', function() Snacks.picker.git_log() end, 'Git Log (cwd)' },
+    { '<leader>gb', function() Snacks.picker.git_log_line() end, 'Git Blame Line' },
+    { '<leader>gf', function() Snacks.picker.git_log_file() end, 'Git Current File History' },
+    { '<leader>gl', function() Snacks.picker.git_log { cwd = root { git_only = true } } end, 'Git Log' },
+    { '<leader>gB', function() Snacks.gitbrowse() end, 'Git Browse (open)', { 'n', 'x' } },
+    { '<leader>gY', function() Snacks.gitbrowse { open = function(url) vim.fn.setreg('+', url) end, notify = false } end, 'Git Browse (copy)', { 'n', 'x' } },
+    { '<leader>gi', function() Snacks.picker.gh_issue() end, 'GitHub Issues (open)' },
+    { '<leader>gI', function() Snacks.picker.gh_issue { state = 'all' } end, 'GitHub Issues (all)' },
+    { '<leader>gp', function() Snacks.picker.gh_pr() end, 'GitHub Pull Requests (open)' },
+    { '<leader>gP', function() Snacks.picker.gh_pr { state = 'all' } end, 'GitHub Pull Requests (all)' },
+  } do
+    vim.keymap.set(k[4] or 'n', k[1], k[2], { desc = k[3] })
+  end
 
   -- Useful plugin to show you pending keybinds.
   vim.pack.add { gh 'folke/which-key.nvim' }
@@ -410,10 +482,25 @@ do
     icons = { mappings = vim.g.have_nerd_font },
     -- Document existing key chains
     spec = {
-      { '<leader>s', group = '[S]earch', mode = { 'n', 'v' } },
-      { '<leader>t', group = '[T]oggle' },
-      { '<leader>h', group = 'Git [H]unk', mode = { 'n', 'v' } }, -- Enable gitsigns recommended keymaps first
-      { 'gr', group = 'LSP Actions', mode = { 'n' } },
+      -- Icons are explicit: the built-in which-key rules match on the desc,
+      -- and labels like "[C]ode" no longer match the "code" pattern.
+      { '<leader>t', group = '[T]oggle', icon = { icon = ' ', color = 'yellow' } },
+      { '<leader>f', group = '[F]ind', icon = { icon = ' ', color = 'green' } },
+      { '<leader>s', group = '[S]earch', icon = { icon = '󰍉 ', color = 'green' } },
+      { '<leader>c', group = '[C]ode', icon = { icon = ' ', color = 'orange' } },
+      { '<leader>g', group = 'Git', icon = { icon = '󰊢 ', color = 'orange' }, mode = { 'n', 'x' } },
+      { '<leader>gh', group = 'Git Hunks', icon = { icon = '󰊢 ', color = 'orange' }, mode = { 'n', 'x' } },
+      { '<leader>u', group = '[U]I', icon = { icon = '󰙵 ', color = 'cyan' } },
+      { '<leader>v', group = 'Venv', icon = { icon = '󰌠 ', color = 'yellow' } },
+      { '<leader>x', group = 'Diagnostics/Quickfix', icon = { icon = '󱖫 ', color = 'green' } },
+      -- Single mappings that the built-in rules don't cover.
+      { '<leader>e', icon = { icon = '󰙅 ', color = 'azure' } },
+      { '<leader>E', icon = { icon = '󰙅 ', color = 'azure' } },
+      { '<leader>/', icon = { icon = '󰍉 ', color = 'green' } },
+      { '<leader>:', icon = { icon = '󰋚 ', color = 'azure' } },
+      { 'g', group = 'Goto', mode = { 'n', 'x' } },
+      { '[', group = 'Prev', mode = { 'n' } },
+      { ']', group = 'Next', mode = { 'n' } },
     },
   }
 
@@ -422,12 +509,15 @@ do
   -- Change the name of the colorscheme plugin below, and then
   -- change the command under that to load whatever the name of that colorscheme is.
   --
-  -- If you want to see what colorschemes are already installed, you can use `:Telescope colorscheme`.
+  -- If you want to see what colorschemes are already installed, use `<leader>uC`.
   vim.pack.add { gh 'folke/tokyonight.nvim' }
   ---@diagnostic disable-next-line: missing-fields
   require('tokyonight').setup {
+    transparent = true,
     styles = {
       comments = { italic = false }, -- Disable italics in comments
+      sidebars = 'transparent',
+      floats = 'transparent',
     },
   }
 
@@ -447,7 +537,7 @@ do
   -- If a nerd font is available, load the icons module for pretty icons in various plugins.
   if vim.g.have_nerd_font then
     require('mini.icons').setup()
-    -- Used for backwards compatibility with plugins that require `nvim-web-devicons` (e.g. telescope.nvim)
+    -- Used for backwards compatibility with plugins that require `nvim-web-devicons` (e.g. snacks.picker)
     MiniIcons.mock_nvim_web_devicons()
   end
 
@@ -473,6 +563,22 @@ do
   -- - sr)'  - [S]urround [R]eplace [)] [']
   require('mini.surround').setup()
 
+  -- Move lines/selection naik-turun (dan kiri-kanan) dengan Shift+Arrow:
+  --   normal mode  <S-Up>/<S-Down> pindah baris, visual mode pindah blok.
+  -- Reindent otomatis saat pindah vertikal, mengikuti indent language.
+  require('mini.move').setup {
+    mappings = {
+      up = '<S-Up>',
+      down = '<S-Down>',
+      left = '<S-Left>',
+      right = '<S-Right>',
+      line_up = '<S-Up>',
+      line_down = '<S-Down>',
+      line_left = '<S-Left>',
+      line_right = '<S-Right>',
+    },
+  }
+
   -- Simple and easy statusline.
   --  You could remove this setup call if you don't like it,
   --  and try some other statusline plugin
@@ -491,142 +597,192 @@ do
 end
 
 -- ============================================================
--- SECTION 5: SEARCH & NAVIGATION
--- Telescope setup, keymaps, LSP picker mappings
+-- ============================================================
+-- SECTION 5: SEARCH & NAVIGATION (snacks.picker, as in LazyVim)
+-- Keymaps mirror LazyVim's editor.snacks_picker extra:
+--   <leader><space> files(root)  <leader>/ grep(root)  <leader>, buffers
+--   <leader>ff/fg/fr ...         <leader>sg/sd/sw ...  <leader>ss symbols
 -- ============================================================
 do
-  -- [[ Fuzzy Finder (files, lsp, etc) ]]
-  --
-  -- Telescope is a fuzzy finder that comes with a lot of different things that
-  -- it can fuzzy find! It's more than just a "file finder", it can search
-  -- many different aspects of Neovim, your workspace, LSP, and more!
-  --
-  -- There are lots of other alternative pickers (like snacks.picker, or fzf-lua)
-  -- so feel free to experiment and see what you like!
-  --
-  -- The easiest way to use Telescope, is to start by doing something like:
-  --  :Telescope help_tags
-  --
-  -- After running this command, a window will open up and you're able to
-  -- type in the prompt window. You'll see a list of `help_tags` options and
-  -- a corresponding preview of the help.
-  --
-  -- Two important keymaps to use while in Telescope are:
-  --  - Insert mode: <c-/>
-  --  - Normal mode: ?
-  --
-  -- This opens a window that shows you all of the keymaps for the current
-  -- Telescope picker. This is really useful to discover what Telescope can
-  -- do as well as how to actually do it!
+  -- plenary is still needed by harpoon (it used to come in via telescope).
+  vim.pack.add { gh 'nvim-lua/plenary.nvim', gh 'folke/snacks.nvim' }
 
-  ---@type (string | vim.pack.Spec)[]
-  local telescope_plugins = {
-    gh 'nvim-lua/plenary.nvim',
-    gh 'nvim-telescope/telescope.nvim',
-    gh 'nvim-telescope/telescope-ui-select.nvim',
-  }
-  if vim.fn.executable 'make' == 1 then table.insert(telescope_plugins, gh 'nvim-telescope/telescope-fzf-native.nvim') end
-
-  -- NOTE: You can install multiple plugins at once
-  vim.pack.add(telescope_plugins)
-
-  -- See `:help telescope` and `:help telescope.setup()`
-  require('telescope').setup {
-    -- You can put your default mappings / updates / etc. in here
-    --  All the info you're looking for is in `:help telescope.setup()`
-    --
-    -- defaults = {
-    --   mappings = {
-    --     i = { ['<c-enter>'] = 'to_fuzzy_refine' },
-    --   },
-    -- },
-    -- pickers = {}
-    extensions = {
-      ['ui-select'] = { require('telescope.themes').get_dropdown() },
-    },
-  }
-
-  -- Enable Telescope extensions if they are installed
-  pcall(require('telescope').load_extension, 'fzf')
-  pcall(require('telescope').load_extension, 'ui-select')
-
-  -- See `:help telescope.builtin`
-  local builtin = require 'telescope.builtin'
-  vim.keymap.set('n', '<leader>sh', builtin.help_tags, { desc = '[S]earch [H]elp' })
-  vim.keymap.set('n', '<leader>sk', builtin.keymaps, { desc = '[S]earch [K]eymaps' })
-  vim.keymap.set('n', '<leader>sf', builtin.find_files, { desc = '[S]earch [F]iles' })
-  vim.keymap.set('n', '<leader>ss', builtin.builtin, { desc = '[S]earch [S]elect Telescope' })
-  vim.keymap.set({ 'n', 'v' }, '<leader>sw', builtin.grep_string, { desc = '[S]earch current [W]ord' })
-  vim.keymap.set('n', '<leader>sg', builtin.live_grep, { desc = '[S]earch by [G]rep' })
-  vim.keymap.set('n', '<leader>sd', builtin.diagnostics, { desc = '[S]earch [D]iagnostics' })
-  vim.keymap.set('n', '<leader>sr', builtin.resume, { desc = '[S]earch [R]esume' })
-  vim.keymap.set('n', '<leader>s.', builtin.oldfiles, { desc = '[S]earch Recent Files ("." for repeat)' })
-  vim.keymap.set('n', '<leader>sc', builtin.commands, { desc = '[S]earch [C]ommands' })
-  vim.keymap.set('n', '<leader><leader>', builtin.buffers, { desc = '[ ] Find existing buffers' })
-
-  -- Add Telescope-based LSP pickers when an LSP attaches to a buffer.
-  -- If you later switch picker plugins, this is where to update these mappings.
-  vim.api.nvim_create_autocmd('LspAttach', {
-    group = vim.api.nvim_create_augroup('telescope-lsp-attach', { clear = true }),
-    callback = function(event)
-      local buf = event.buf
-
-      -- Find references for the word under your cursor.
-      vim.keymap.set('n', 'grr', builtin.lsp_references, { buffer = buf, desc = '[G]oto [R]eferences' })
-
-      -- Jump to the implementation of the word under your cursor.
-      -- Useful when your language has ways of declaring types without an actual implementation.
-      vim.keymap.set('n', 'gri', builtin.lsp_implementations, { buffer = buf, desc = '[G]oto [I]mplementation' })
-
-      -- Jump to the definition of the word under your cursor.
-      -- This is where a variable was first declared, or where a function is defined, etc.
-      -- To jump back, press <C-t>.
-      vim.keymap.set('n', 'grd', builtin.lsp_definitions, { buffer = buf, desc = '[G]oto [D]efinition' })
-
-      -- Fuzzy find all the symbols in your current document.
-      -- Symbols are things like variables, functions, types, etc.
-      vim.keymap.set('n', 'gO', builtin.lsp_document_symbols, { buffer = buf, desc = 'Open Document Symbols' })
-
-      -- Fuzzy find all the symbols in your current workspace.
-      -- Similar to document symbols, except searches over your entire project.
-      vim.keymap.set('n', 'gW', builtin.lsp_dynamic_workspace_symbols, { buffer = buf, desc = 'Open Workspace Symbols' })
-
-      -- Jump to the type of the word under your cursor.
-      -- Useful when you're not sure what type a variable is and you want to see
-      -- the definition of its *type*, not where it was *defined*.
-      vim.keymap.set('n', 'grt', builtin.lsp_type_definitions, { buffer = buf, desc = '[G]oto [T]ype Definition' })
-    end,
+  -- Snacks finder berjalan di fast event context, jadi item transform tidak
+  -- boleh memanggil API buffer. Cache buffer yang belum disimpan lewat
+  -- autocmd (konteks normal); transform cukup membaca tabel.
+  local unsaved = {}
+  local function refresh_unsaved()
+    unsaved = {}
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_loaded(buf) and vim.api.nvim_get_option_value('modified', { buf = buf }) then
+        unsaved[vim.api.nvim_buf_get_name(buf)] = true
+      end
+    end
+  end
+  refresh_unsaved()
+  vim.api.nvim_create_autocmd({ 'BufModifiedSet', 'BufWritePost', 'BufDelete', 'BufUnload' }, {
+    group = vim.api.nvim_create_augroup('snacks-explorer-unsaved', { clear = true }),
+    callback = refresh_unsaved,
   })
 
-  -- Override default behavior and theme when searching
-  vim.keymap.set('n', '<leader>/', function()
-    -- You can pass additional configuration to Telescope to change the theme, layout, etc.
-    builtin.current_buffer_fuzzy_find(require('telescope.themes').get_dropdown {
-      winblend = 10,
-      previewer = false,
-    })
-  end, { desc = '[/] Fuzzily search in current buffer' })
+  require('snacks').setup {
+    -- Only the modules we asked for; everything else stays as it was.
+    picker = {
+      sources = {
+        explorer = {
+          -- Refresh cache saat picker tampil (konteks normal, API boleh).
+          on_show = refresh_unsaved,
+          -- Snacks explorer hanya menampilkan status git (isi disk); buffer
+          -- yang belum disimpan ditandai ●.
+          transform = function(item)
+            if not item.dir and unsaved[item.file] then
+              item.comment = (item.comment or '') .. ' ●'
+            end
+            return item
+          end,
+        },
+      },
+    },
+    explorer = {},
+    notifier = {},
+    -- Enables LazyVim's ]] / [[ / <a-n> / <a-p> reference jumps.
+    words = {},
+  }
 
-  -- It's also possible to pass additional configuration options.
-  --  See `:help telescope.builtin.live_grep()` for information about particular keys
-  vim.keymap.set(
-    'n',
-    '<leader>s/',
-    function()
-      builtin.live_grep {
-        grep_open_files = true,
-        prompt_title = 'Live Grep in Open Files',
-      }
+  -- LazyVim.pick("files") semantics: root the picker at the project root.
+  -- `files` (fd/rg) lists tracked AND untracked files; it only skips paths
+  -- matched by .gitignore. Inside the picker: <a-h> toggles hidden,
+  -- <a-i> toggles ignored. `<leader>fg` stays tracked-only on purpose.
+  local function pick(source, opts)
+    opts = vim.tbl_extend('force', { cwd = root() }, opts or {})
+    return Snacks.picker.pick(source, opts)
+  end
+
+  -- stylua: ignore
+  local keys = {
+    { '<leader>,', function() Snacks.picker.buffers() end, desc = 'Buffers' },
+    { '<leader>/', function() pick 'grep' end, desc = 'Grep (root dir)' },
+    { '<leader>:', function() Snacks.picker.command_history() end, desc = 'Command History' },
+    { '<leader><space>', function() pick 'files' end, desc = 'Find Files (root dir)' },
+    { '<leader>n', function() Snacks.picker.notifications() end, desc = 'Notification History' },
+    -- find
+    { '<leader>fb', function() Snacks.picker.buffers() end, desc = 'Buffers' },
+    { '<leader>fB', function() Snacks.picker.buffers { hidden = true, nofile = true } end, desc = 'Buffers (all)' },
+    { '<leader>fc', function() pick('files', { cwd = vim.fn.stdpath 'config' }) end, desc = 'Find Config File' },
+    { '<leader>ff', function() pick 'files' end, desc = 'Find Files (root dir)' },
+    { '<leader>fF', function() Snacks.picker.files { cwd = vim.uv.cwd() } end, desc = 'Find Files (cwd)' },
+    { '<leader>fg', function() Snacks.picker.git_files() end, desc = 'Find Files (git-files)' },
+    { '<leader>fr', function() Snacks.picker.recent() end, desc = 'Recent' },
+    { '<leader>fR', function() Snacks.picker.recent { filter = { cwd = true } } end, desc = 'Recent (cwd)' },
+    { '<leader>fp', function() Snacks.picker.projects() end, desc = 'Projects' },
+    -- git
+    { '<leader>gd', function() Snacks.picker.git_diff() end, desc = 'Git Diff (hunks)' },
+    { '<leader>gD', function() Snacks.picker.git_diff { base = 'origin', group = true } end, desc = 'Git Diff (origin)' },
+    { '<leader>gs', function() Snacks.picker.git_status() end, desc = 'Git Status' },
+    { '<leader>gS', function() Snacks.picker.git_stash() end, desc = 'Git Stash' },
+    -- grep
+    { '<leader>sb', function() Snacks.picker.grep_buffers() end, desc = 'Grep Open Buffers' },
+    { '<leader>sg', function() pick 'grep' end, desc = 'Grep (root dir)' },
+    { '<leader>sG', function() Snacks.picker.grep { cwd = vim.uv.cwd() } end, desc = 'Grep (cwd)' },
+    { '<leader>sw', function() pick 'grep_word' end, desc = 'Visual selection or word (root dir)', mode = { 'n', 'x' } },
+    { '<leader>sW', function() Snacks.picker.grep_word { cwd = vim.uv.cwd() } end, desc = 'Visual selection or word (cwd)', mode = { 'n', 'x' } },
+    -- search
+    { '<leader>s"', function() Snacks.picker.registers() end, desc = 'Registers' },
+    { '<leader>s/', function() Snacks.picker.search_history() end, desc = 'Search History' },
+    { '<leader>sa', function() Snacks.picker.autocmds() end, desc = 'Autocmds' },
+    { '<leader>sc', function() Snacks.picker.command_history() end, desc = 'Command History' },
+    { '<leader>sC', function() Snacks.picker.commands() end, desc = 'Commands' },
+    { '<leader>sd', function() Snacks.picker.diagnostics() end, desc = 'Diagnostics' },
+    { '<leader>sD', function() Snacks.picker.diagnostics_buffer() end, desc = 'Buffer Diagnostics' },
+    { '<leader>sh', function() Snacks.picker.help() end, desc = 'Help Pages' },
+    { '<leader>sH', function() Snacks.picker.highlights() end, desc = 'Highlights' },
+    { '<leader>si', function() Snacks.picker.icons() end, desc = 'Icons' },
+    { '<leader>sj', function() Snacks.picker.jumps() end, desc = 'Jumps' },
+    { '<leader>sk', function() Snacks.picker.keymaps() end, desc = 'Keymaps' },
+    { '<leader>sl', function() Snacks.picker.loclist() end, desc = 'Location List' },
+    { '<leader>sM', function() Snacks.picker.man() end, desc = 'Man Pages' },
+    { '<leader>sm', function() Snacks.picker.marks() end, desc = 'Marks' },
+    { '<leader>sR', function() Snacks.picker.resume() end, desc = 'Resume' },
+    { '<leader>sq', function() Snacks.picker.qflist() end, desc = 'Quickfix List' },
+    { '<leader>su', function() Snacks.picker.undo() end, desc = 'Undotree' },
+    -- ui
+    { '<leader>uC', function() Snacks.picker.colorschemes() end, desc = 'Colorschemes' },
+  }
+  for _, k in ipairs(keys) do
+    vim.keymap.set(k.mode or 'n', k[1], k[2], { desc = k.desc })
+  end
+
+  -- Snacks-based LSP pickers when an LSP attaches to a buffer.
+  vim.api.nvim_create_autocmd('LspAttach', {
+    group = vim.api.nvim_create_augroup('snacks-lsp-attach', { clear = true }),
+    callback = function(event)
+      local buf = event.buf
+      local function map(lhs, rhs, desc, opts)
+        vim.keymap.set('n', lhs, rhs, vim.tbl_extend('force', { buffer = buf, desc = desc }, opts or {}))
+      end
+
+      -- LazyVim's editor.snacks_picker extra: goto keys open a picker.
+      -- `gr` is mapped directly (nowait), which shadows Neovim's grn/gra defaults;
+      -- rename and code action live in the <leader>c group instead.
+      map('gd', function() Snacks.picker.lsp_definitions() end, 'Goto Definition')
+      map('gr', function() Snacks.picker.lsp_references() end, 'References', { nowait = true })
+      map('gI', function() Snacks.picker.lsp_implementations() end, 'Goto Implementation')
+      map('gy', function() Snacks.picker.lsp_type_definitions() end, 'Goto T[y]pe Definition')
+      map('gai', function() Snacks.picker.lsp_incoming_calls() end, 'C[a]lls Incoming')
+      map('gao', function() Snacks.picker.lsp_outgoing_calls() end, 'C[a]lls Outgoing')
+      map('<leader>ss', function() Snacks.picker.lsp_symbols() end, 'LSP Symbols')
+      map('<leader>sS', function() Snacks.picker.lsp_workspace_symbols() end, 'LSP Workspace Symbols')
     end,
-    { desc = '[S]earch [/] in Open Files' }
-  )
-
-  -- Shortcut for searching your Neovim configuration files
-  vim.keymap.set('n', '<leader>sn', function() builtin.find_files { cwd = vim.fn.stdpath 'config', follow = true } end, { desc = '[S]earch [N]eovim files' })
+  })
 end
 
 -- ============================================================
--- SECTION 6: LSP
+-- SECTION 5b: CMDLINE / MESSAGES (noice.nvim, as in LazyVim)
+-- ============================================================
+do
+  -- Noice menggantikan UI cmdline, message, dan popupmenu. Preset
+  -- `command_palette` yang bikin cmdline + completion muncul di tengah
+  -- seperti LazyVim. Setup harus setelah snacks: noice mengambil alih
+  -- `vim.notify`, lalu notifikasinya dirender nvim-notify.
+  vim.pack.add {
+    gh 'folke/noice.nvim',
+    gh 'MunifTanjim/nui.nvim',
+    gh 'rcarriga/nvim-notify',
+  }
+  require('noice').setup {
+    presets = {
+      bottom_search = true, -- `/` dan `?` tetap di baris bawah
+      command_palette = true,
+      long_message_to_split = true,
+    },
+    lsp = {
+      -- Progress LSP sudah dirender fidget.nvim (setup di SECTION 7); default
+      -- noice juga aktif dan membuat tiap progress tampil dua kali.
+      progress = { enabled = false },
+      -- LazyVim: hover dan signature help dirender noice (border + markdown).
+      override = {
+        ['vim.lsp.util.convert_input_to_markdown_lines'] = true,
+        ['vim.lsp.util.stylize_markdown'] = true,
+      },
+    },
+    views = {
+      -- Default noice: { 'snacks', 'notify' }. snacks.notifier aktif di config
+      -- ini, jadi tanpa override ini nvim-notify tidak pernah dipakai.
+      notify = { backend = { 'notify' } },
+    },
+  }
+end
+
+-- ============================================================
+-- SECTION 6: FILE EXPLORER (snacks.explorer, as in LazyVim)
+-- ============================================================
+do
+  -- LazyVim's <leader>e / <leader>E: snacks explorer at root dir / cwd.
+  vim.keymap.set('n', '<leader>e', function() Snacks.explorer { cwd = root() } end, { desc = 'Explorer (root dir)' })
+  vim.keymap.set('n', '<leader>E', function() Snacks.explorer() end, { desc = 'Explorer (cwd)' })
+end
+-- ============================================================
+-- SECTION 7: LSP
 -- LSP keymaps, server configuration, Mason tools installations
 -- ============================================================
 do
@@ -679,15 +835,29 @@ do
 
       -- Rename the variable under your cursor.
       --  Most Language Servers support renaming across files, etc.
-      map('grn', vim.lsp.buf.rename, '[R]e[n]ame')
+      --  LazyVim puts these in the <leader>c (code) group; gr itself is References.
+      map('<leader>cr', vim.lsp.buf.rename, '[C]ode [R]ename')
+      map('<leader>ca', vim.lsp.buf.code_action, '[C]ode [A]ction', { 'n', 'x' })
+      map('<leader>cR', function() Snacks.rename.rename_file() end, '[C]ode Rename [F]ile')
+      map('<leader>cl', function() Snacks.picker.lsp_config() end, '[C]ode [L]sp Info')
+      map('<leader>cd', vim.diagnostic.open_float, '[C]ode Line [D]iagnostics')
+      map('<leader>cm', '<cmd>Mason<cr>', '[C]ode [M]ason')
 
-      -- Execute a code action, usually your cursor needs to be on top of an error
-      -- or a suggestion from your LSP for this to activate.
-      map('gra', vim.lsp.buf.code_action, '[G]oto Code [A]ction', { 'n', 'x' })
+      -- Hover and signature help, as in LazyVim.
+      map('K', vim.lsp.buf.hover, 'Hover')
+      map('gK', vim.lsp.buf.signature_help, 'Signature Help')
+      -- Jangan map <c-k> di insert: mapping buffer-local ini mengalahkan
+      -- select_prev milik blink, jadi menu completion tidak bisa naik dan yang
+      -- muncul malah "No signature help available". Signature tetap tampil
+      -- otomatis (blink signature.enabled) dan manual lewat gK.
+
+      -- Jump between references of the word under the cursor.
+      map(']]', function() Snacks.words.jump(vim.v.count1) end, 'Next Reference')
+      map('[[', function() Snacks.words.jump(-vim.v.count1) end, 'Prev Reference')
 
       -- WARN: This is not Goto Definition, this is Goto Declaration.
       --  For example, in C this would take you to the header.
-      map('grD', vim.lsp.buf.declaration, '[G]oto [D]eclaration')
+      map('gD', vim.lsp.buf.declaration, '[G]oto [D]eclaration')
 
       -- The following two autocommands are used to highlight references of the
       -- word under your cursor when your cursor rests there for a little while.
@@ -734,8 +904,35 @@ do
   ---@type table<string, vim.lsp.Config>
   local servers = {
     -- clangd = {},
-    -- gopls = {},
-    -- pyright = {},
+    gopls = {},
+    dockerls = {},
+    docker_compose_language_service = {},
+    postgres_lsp = {
+      -- Default upstream: hanya aktif kalau ada postgres-language-server.jsonc.
+      -- Di sini `.sql` dianggap Postgres, jadi syntax check + format jalan di
+      -- project mana pun. File mirror MySQL (mis. *_mysql.sql) dikecualikan
+      -- supaya tidak muncul syntax error palsu dari dialect yang salah.
+      root_dir = function(bufnr, on_dir)
+        if vim.api.nvim_buf_get_name(bufnr):lower():match 'mysql' then return end
+        on_dir(vim.fs.root(bufnr, { '.git', 'postgres-language-server.jsonc' }))
+      end,
+      workspace_required = false,
+    },
+    pyright = {
+      -- Default pyright tidak mencari venv sendiri: editable install uv/pip
+      -- hanya terlihat lewat .venv, tanpa ini import src-layout jadi
+      -- "could not be resolved from source". venv-selector tetap bisa menimpa.
+      before_init = function(_, config)
+        local root = config.root_dir
+        local python = root and (root .. '/.venv/bin/python')
+        if not python or not vim.uv.fs_stat(python) then return end
+        config.settings.python = vim.tbl_deep_extend('force', config.settings.python or {}, {
+          pythonPath = python,
+          venvPath = root,
+          venv = '.venv',
+        })
+      end,
+    },
     -- tsc = {},
     --
     -- Some languages (like rust) have entire language plugins that can be useful:
@@ -748,6 +945,33 @@ do
 
     -- Special Lua Config, as recommended by neovim help docs
     lua_ls = {
+      --- lua_ls selalu membuat dua scope: workspace dan <fallback> (file di luar
+      --- workspace). Neovim membalas `workspace/configuration` tanpa melihat
+      --- `scopeUri`, jadi <fallback> ikut memuat `workspace.library` dan
+      --- memunculkan progress bar "Loading workspace" kedua. Balas vim.NIL
+      --- untuk request tanpa scopeUri (<fallback> memakai default).
+      --- Ref: LuaLS/lua-language-server#1596
+      handlers = {
+        ['workspace/configuration'] = function(err, result, ctx)
+          local client = vim.lsp.get_client_by_id(ctx.client_id)
+          if
+            client
+            and client.workspace_folders
+            and #client.workspace_folders > 0
+            and result
+            and result.items
+            and result.items[1]
+            and not result.items[1].scopeUri
+          then
+            local nil_settings = {}
+            for i = 1, #result.items do
+              nil_settings[i] = vim.NIL
+            end
+            return nil_settings
+          end
+          return vim.lsp.handlers['workspace/configuration'](err, result, ctx)
+        end,
+      },
       on_init = function(client)
         client.server_capabilities.documentFormattingProvider = false -- Disable formatting (formatting is done by stylua)
 
@@ -791,7 +1015,10 @@ do
 
   -- Translates between nvim-lspconfig server names and mason.nvim package names (e.g. lua_ls <-> lua-language-server)
   require('mason-lspconfig').setup {
-    automatic_enable = false, -- Change this to true if you want to automatically enable servers that are installed manually (e.g. via :Mason / :MasonInstall)
+    -- false = hanya server di tabel `servers` yang di-enable. Dengan true, SETIAP server
+    -- yang terpasang di Mason ikut aktif — kalau pyright dan basedpyright dua-duanya
+    -- terpasang, keduanya menempel ke buffer Python dan hasil picker jadi dobel.
+    automatic_enable = false,
   }
 
   -- Ensure the servers and tools above are installed
@@ -803,8 +1030,18 @@ do
   -- You can press `g?` for help in this menu.
   local ensure_installed = vim.tbl_keys(servers or {})
   vim.list_extend(ensure_installed, {
-    -- You can add other tools here that you want Mason to install
+    'ruff', -- Python linter for nvim-lint
+    'golangci-lint', -- Go linter for nvim-lint
+    'hadolint', -- Dockerfile linter for nvim-lint
+    'sql-formatter', -- SQL formatter for conform
+    'markdownlint', -- Markdown linter for nvim-lint
   })
+
+  -- pyright disediakan paket nix (pkgs.pyright), bukan Mason: mason/bin ada di
+  -- depan PATH sehingga instalasi Mason yang rusak/terpisah akan menutupi binary
+  -- yang berfungsi. Kalau kamu pindah mesin tanpa pyright dari nix, hapus baris ini
+  -- supaya Mason yang memasangnya.
+  ensure_installed = vim.tbl_filter(function(name) return name ~= 'pyright' end, ensure_installed)
 
   require('mason-tool-installer').setup { ensure_installed = ensure_installed }
 
@@ -815,7 +1052,7 @@ do
 end
 
 -- ============================================================
--- SECTION 7: FORMATTING
+-- SECTION 8: FORMATTING
 -- conform.nvim setup and keymap
 -- ============================================================
 do
@@ -839,21 +1076,38 @@ do
       lsp_format = 'fallback', -- Use external formatters if configured below, otherwise use LSP formatting. Set to `false` to disable LSP formatting entirely.
     },
     -- You can also specify external formatters in here.
+    formatters = {
+      -- Dialect per file: file MySQL (mis. alter_ocr_debug_mysql.sql) tidak
+      -- bisa di-parse sebagai postgresql; dulu format-nya no-op tanpa pesan.
+      sql_formatter = {
+        args = function(_, ctx)
+          return { '--language', ctx.filename:lower():match('mysql') and 'mysql' or 'postgresql' }
+        end,
+      },
+    },
     formatters_by_ft = {
+      go = { 'goimports', 'gofumpt' },
+      -- sql-formatter menyisipkan spasi di parameter sqlc (`@id` -> `@ id`),
+      -- yang merusak `sqlc generate`. Lewati format untuk project sqlc.
+      sql = function(bufnr)
+        if vim.fs.root(bufnr, { 'sqlc.yaml', 'sqlc.yml', 'sqlc.json' }) then return {} end
+        return { 'sql_formatter' }
+      end,
       -- rust = { 'rustfmt' },
-      -- Conform can also run multiple formatters sequentially
-      -- python = { "isort", "black" },
+      -- Run sequentially: fix import order (I001) lalu format.
+      python = { 'ruff_organize_imports', 'ruff_format' },
       --
       -- You can use 'stop_after_first' to run the first available formatter from the list
       -- javascript = { "prettierd", "prettier", stop_after_first = true },
     },
   }
 
-  vim.keymap.set({ 'n', 'v' }, '<leader>f', function() require('conform').format { async = true } end, { desc = '[F]ormat buffer' })
+  -- LazyVim's format key (was <leader>f, which LazyVim uses for the Find group)
+  vim.keymap.set({ 'n', 'v' }, '<leader>cf', function() require('conform').format { async = true } end, { desc = '[C]ode [F]ormat buffer' })
 end
 
 -- ============================================================
--- SECTION 8: AUTOCOMPLETE & SNIPPETS
+-- SECTION 9: AUTOCOMPLETE & SNIPPETS
 -- blink.cmp and luasnip setup
 -- ============================================================
 do
@@ -868,8 +1122,8 @@ do
   --    See the README about individual language/framework/plugin snippets:
   --    https://github.com/rafamadriz/friendly-snippets
   --
-  -- vim.pack.add { gh 'rafamadriz/friendly-snippets' }
-  -- require('luasnip.loaders.from_vscode').lazy_load()
+  vim.pack.add { gh 'rafamadriz/friendly-snippets' }
+  require('luasnip.loaders.from_vscode').lazy_load()
 
   -- [[ Autocomplete Engine ]]
   vim.pack.add { { src = gh 'saghen/blink.cmp', version = vim.version.range '1.*' } }
@@ -893,10 +1147,19 @@ do
       -- <c-space>: Open menu or open docs if already open
       -- <c-n>/<c-p> or <up>/<down>: Select next/previous item
       -- <c-e>: Hide menu
-      -- <c-k>: Toggle signature help
+      -- <c-y>: Accept
       --
       -- See `:help blink-cmp-config-keymap` for defining your own keymap
-      preset = 'default',
+      preset = 'super-tab', -- <Tab> accept; fallback ke indent saat menu tutup
+
+      -- Menu navigation on <c-j>/<c-k>. Both are safe to take over in insert
+      -- mode: <c-j> is just another newline (Vim: "i_CTRL-J", <CR> still works)
+      -- and <c-k> only starts a digraph. `fallback` keeps that built-in
+      -- behaviour when the menu is closed.
+      -- This intentionally gives up blink's <c-k> signature help; `gK` still
+      -- opens it in normal mode, and signature.enabled auto-shows while typing.
+      ['<c-j>'] = { 'select_next', 'fallback' },
+      ['<c-k>'] = { 'select_prev', 'fallback' },
 
       -- For more advanced Luasnip keymaps (e.g. selecting choice nodes, expansion) see:
       --    https://github.com/L3MON4D3/LuaSnip?tab=readme-ov-file#keymaps
@@ -914,6 +1177,18 @@ do
       documentation = { auto_show = false, auto_show_delay_ms = 500 },
     },
 
+    -- LazyVim: menu command-line muncul otomatis saat mengetik `:` (tidak
+    -- untuk `/`/`?`), tanpa preselect item pertama. Default blink hanya
+    -- auto-show di cmdwin, jadi tanpa ini harus <Tab> dulu.
+    cmdline = {
+      completion = {
+        list = { selection = { preselect = false } },
+        menu = {
+          auto_show = function() return vim.fn.getcmdtype() == ':' end,
+        },
+      },
+    },
+
     sources = {
       default = { 'lsp', 'path', 'snippets' },
     },
@@ -923,11 +1198,8 @@ do
     -- Blink.cmp includes an optional, recommended rust fuzzy matcher,
     -- which automatically downloads a prebuilt binary when enabled.
     --
-    -- By default, we use the Lua implementation instead, but you may enable
-    -- the rust implementation via `'prefer_rust_with_warning'`
-    --
     -- See `:help blink-cmp-config-fuzzy` for more information
-    fuzzy = { implementation = 'lua' },
+    fuzzy = { implementation = 'prefer_rust_with_warning' },
 
     -- Shows a signature help window while you type arguments for a function
     signature = { enabled = true },
@@ -935,7 +1207,7 @@ do
 end
 
 -- ============================================================
--- SECTION 9: TREESITTER
+-- SECTION 10: TREESITTER
 -- Parser installation, syntax highlighting, folds, indentation
 -- ============================================================
 do
@@ -947,8 +1219,12 @@ do
   -- NOTE: You can also specify a branch or a specific commit
   vim.pack.add { { src = gh 'nvim-treesitter/nvim-treesitter', version = 'main' } }
 
+  -- Sticky scroll: keeps enclosing function/class visible at top of window
+  vim.pack.add { gh 'nvim-treesitter/nvim-treesitter-context' }
+  require('treesitter-context').setup {}
+
   -- Ensure basic parsers are installed
-  local parsers = { 'bash', 'c', 'diff', 'html', 'lua', 'luadoc', 'markdown', 'markdown_inline', 'query', 'vim', 'vimdoc' }
+  local parsers = { 'bash', 'c', 'diff', 'dockerfile', 'go', 'gomod', 'gosum', 'gowork', 'html', 'lua', 'luadoc', 'markdown', 'markdown_inline', 'query', 'sql', 'vim', 'vimdoc' }
   require('nvim-treesitter').install(parsers)
 
   ---@param buf integer
@@ -1001,7 +1277,7 @@ do
 end
 
 -- ============================================================
--- SECTION 10: OPTIONAL EXAMPLES / NEXT STEPS
+-- SECTION 11: OPTIONAL EXAMPLES / NEXT STEPS
 -- kickstart.plugins.* examples
 -- ============================================================
 do
@@ -1015,15 +1291,15 @@ do
   --  Uncomment any of the lines below to enable them (you will need to restart nvim).
   --
   -- require 'kickstart.plugins.debug'
-  -- require 'kickstart.plugins.indent_line'
-  -- require 'kickstart.plugins.lint'
-  -- require 'kickstart.plugins.autopairs'
+  require 'kickstart.plugins.indent_line'
+  require 'kickstart.plugins.lint'
+  require 'kickstart.plugins.autopairs'
   -- require 'kickstart.plugins.neo-tree'
 
   -- NOTE: You can add your own plugins, configuration, etc. in `lua/custom/plugins/*.lua`.
   --
-  -- For independent modules, uncomment the convenience loader:
-  -- require 'custom.plugins'
+  -- For independent modules, use the convenience loader:
+  require 'custom.plugins'
   --
   -- `custom.plugins` automatically loads files from that directory, but their
   -- order is unspecified. If plugins depend on each other, keep them in the same
