@@ -628,6 +628,12 @@ do
   require('snacks').setup {
     -- Only the modules we asked for; everything else stays as it was.
     picker = {
+      -- Pakai <Tab> untuk pindah fokus antar window picker (input <-> preview <-> list).
+      win = {
+        input = { keys = { ['<Tab>'] = { 'cycle_win', mode = { 'i', 'n' } } } },
+        list = { keys = { ['<Tab>'] = 'cycle_win' } },
+        preview = { keys = { ['<Tab>'] = 'cycle_win' } },
+      },
       sources = {
         explorer = {
           -- Refresh cache saat picker tampil (konteks normal, API boleh).
