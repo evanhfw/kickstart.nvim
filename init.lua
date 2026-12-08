@@ -124,7 +124,25 @@ do
   --  See `:help 'clipboard'`
   -- Over SSH or headless non-macOS sessions (e.g. multiplexers stripping SSH_*),
   -- there is no local clipboard; use OSC 52 so Ghostty/Herdr writes to the real local clipboard.
-  if vim.env.SSH_TTY or vim.env.SSH_CONNECTION or (vim.fn.has('mac') == 0 and not vim.env.DISPLAY and not vim.env.WAYLAND_DISPLAY) then
+  if vim.env.SSH_TTY or vim.env.SSH_CONNECTION then
+    vim.g.clipboard = 'osc52'
+  elseif vim.fn.has('wsl') == 1 and vim.fn.executable('clip.exe') == 1 and vim.fn.executable('powershell.exe') == 1 then
+    -- Bypass WSLg wl-copy; it fails to sync reliably to Windows clipboard from Command Prompt.
+    local paste_cmd = {
+      'powershell.exe',
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      '$c = Get-Clipboard -Raw; if ($c) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::Out.Write($c.Replace("`r", "")) }',
+    }
+    vim.g.clipboard = {
+      name = 'WslClipboard',
+      copy = { ['+'] = { 'clip.exe' }, ['*'] = { 'clip.exe' } },
+      paste = { ['+'] = paste_cmd, ['*'] = paste_cmd },
+      cache_enabled = 0,
+    }
+  elseif vim.fn.has('mac') == 0 and not vim.env.DISPLAY and not vim.env.WAYLAND_DISPLAY then
     vim.g.clipboard = 'osc52'
   end
   vim.schedule(function() vim.o.clipboard = 'unnamedplus' end)
