@@ -645,6 +645,12 @@ do
     callback = refresh_unsaved,
   })
 
+  -- WSL + terminal Windows (mis. herdr-app): Windows tidak bisa baca path Linux (t=f),
+  -- jadi paksa mode remote (t=d) agar snacks.image kirim byte gambar langsung.
+  if vim.env.SNACKS_SSH == nil and (vim.env.WSL_DISTRO_NAME or vim.env.HC_TERMINAL_ID or vim.fn.has 'wsl' == 1) then
+    vim.env.SNACKS_SSH = '1'
+  end
+
   require('snacks').setup {
     -- Only the modules we asked for; everything else stays as it was.
     picker = {
@@ -676,6 +682,26 @@ do
     -- Inline image preview via Kitty graphics protocol (herdr forwards it).
     image = { enabled = true },
   }
+
+  -- herdr reports xpixel/ypixel = 0 via TIOCGWINSZ, causing division by zero in snacks.image.util.
+  local img_term = require 'snacks.image.terminal'
+  local orig_img_size = img_term.size
+  img_term.size = function()
+    local s = orig_img_size()
+    if s.cell_width == 0 or s.cell_height == 0 then
+      local dw, dh = 9, 18
+      return {
+        width = s.columns * dw,
+        height = s.rows * dh,
+        columns = s.columns,
+        rows = s.rows,
+        cell_width = dw,
+        cell_height = dh,
+        scale = 1,
+      }
+    end
+    return s
+  end
 
   -- LazyVim.pick("files") semantics: root the picker at the project root.
   -- `files` (fd/rg) lists tracked AND untracked files; it only skips paths
